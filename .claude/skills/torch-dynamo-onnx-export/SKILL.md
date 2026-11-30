@@ -168,8 +168,12 @@ number, a bool being an int, a string or a list of either).
 `build_onnxscript` puts them on the node it builds for the custom op, and
 the combined model declares them as the function's optional parameters.
 The body does not have to read them; a runtime with a native
-implementation of the function is configured by them. `dynamic_axes` apply
-to the combined model as in a flat export.
+implementation of the function is configured by them. `dynamic_axes` name
+the dimensions of the combined model's inputs and outputs. They do not
+reach the function bodies, which are traced from the example inputs:
+under TorchScript a shape the body takes from Python (`x.shape[0]`) is
+the exported one, and shape inference then fixes the output dimensions
+to it; under dynamo it stays symbolic.
 
 Reference: [tests/test_export_functions.py](../../../tests/test_export_functions.py) for a module with attributes and dynamic axes.
 

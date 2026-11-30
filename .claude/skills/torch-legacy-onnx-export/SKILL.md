@@ -140,8 +140,11 @@ the function: optional, defaulted to them, from IR version 9
 (`attribute_proto`; names only before). The body does not have to read
 them; a runtime with a native implementation of the function is configured
 by them (the TensorRT `PointLayout` plugin of xpu-low-level is created from
-them). `dynamic_axes` apply to the inputs and outputs of the combined model
-as in a flat export.
+them). `dynamic_axes` name the dimensions of the combined model's inputs
+and outputs. They do not reach the function bodies, which are traced from
+the example inputs: under TorchScript a shape the body takes from Python
+(`x.shape[0]`) is the exported one, and shape inference then fixes the
+output dimensions to it; under dynamo it stays symbolic.
 
 Reference: [tests/test_export_functions.py](../../../tests/test_export_functions.py) for a module with attributes and dynamic axes; [tests/expoter/test_dynamo_replace_custom_op.py](../../../tests/expoter/test_dynamo_replace_custom_op.py) for hierarchical examples.
 

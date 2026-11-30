@@ -162,6 +162,17 @@ How it works:
 
 Reference: [tests/expoter/test_dynamo_replace_custom_op.py](../../../tests/expoter/test_dynamo_replace_custom_op.py).
 
+A hierarchical module may declare `onnx_attributes()`, as in the legacy
+export: a dict of the attributes of the node calling its function (a
+number, a bool being an int, a string or a list of either).
+`build_onnxscript` puts them on the node it builds for the custom op, and
+the combined model declares them as the function's optional parameters.
+The body does not have to read them; a runtime with a native
+implementation of the function is configured by them. `dynamic_axes` apply
+to the combined model as in a flat export.
+
+Reference: [tests/test_export_functions.py](../../../tests/test_export_functions.py) for a module with attributes and dynamic axes.
+
 ### Pattern 3: Attention-specific translation for dynamo
 
 For transformer attention layers:

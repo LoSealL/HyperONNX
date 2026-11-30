@@ -14,6 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 """
 
+from collections.abc import Mapping
 from contextlib import contextmanager
 from functools import update_wrapper
 
@@ -22,8 +23,26 @@ from torch import Tensor
 from torch.nn import Module
 from torch.utils.hooks import RemovableHandle
 
-from ..typing import AnyTensor, ExportStatus, ModuleSpec
+from ..typing import (
+    AnyTensor,
+    ExportStatus,
+    ModuleSpec,
+    attribute_kind,
+    normalize_attributes,
+)
 from .utils import plain_tensor_container
+
+_SUFFIX = {int: "i", float: "f", str: "s"}
+
+
+def _symbolic_attributes(attributes: Mapping[str, object] | None, owner: str) -> dict:
+    """Name the attributes the way ``torch.onnx`` symbolic expects: the type
+    of the value suffixed to every keyword, ``stride_i`` for an int and
+    ``orders_i`` for a list of them (the list marker is added there)."""
+    typed: dict = {}
+    for name, value in normalize_attributes(attributes, owner).items():
+        typed[f"{name}_{_SUFFIX[attribute_kind(value)]}"] = value
+    return typed
 
 
 def make_duck_forward(module_spec: ModuleSpec):
@@ -69,7 +88,9 @@ def make_duck_forward(module_spec: ModuleSpec):
             # TODO: g.op doesn't accept None as one of inputs
             # but we don't know the side effect of this WA.
             vargs = filter(lambda x: x is not None, args)
-            op = g.op(type_name, *vargs, outputs=outputs)
+            # the attributes the module declared for its call site (onnx_attributes)
+            attrs = _symbolic_attributes(module_spec.get("attributes"), type_name)
+            op = g.op(type_name, *vargs, outputs=outputs, **attrs)
             return op
 
     @torch.inference_mode()

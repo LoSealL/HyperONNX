@@ -16,7 +16,7 @@ limitations under the License.
 
 import ast
 import os
-from collections.abc import Collection, Container, Mapping, Sequence
+from collections.abc import Callable, Collection, Container, Mapping, Sequence
 from contextlib import suppress
 from inspect import signature
 from io import BytesIO
@@ -53,10 +53,12 @@ from .function_rewriter import (
 from .torch_export import torch_export_handle_lower_version
 from .typing import (
     AnyTensor,
+    AttributeValue,
     ExportStatus,
     HookCallback,
     ModuleSpec,
     default_module_spec,
+    normalize_attributes,
 )
 from .utils import HYPER_DOMAIN, OPTIMIZER_PASSES
 
@@ -111,6 +113,22 @@ def _get_output_names(spec: ModuleSpec) -> None | list[str]:
         return _extract_names_from_dict({spec["name"]: output})
 
 
+def _module_attributes(module: Module) -> dict[str, AttributeValue] | None:
+    """The attributes a module declares for its call site
+    (``onnx_attributes``), or None if it declares none."""
+    declared: Callable[[], Mapping[str, object]] | None = getattr(
+        module, "onnx_attributes", None
+    )
+    if declared is None:
+        return None
+    if not callable(declared):
+        raise TypeError(
+            f"onnx_attributes of {type(module).__name__} is a method, "
+            f"not a {type(declared).__name__}"
+        )
+    return normalize_attributes(declared(), type(module).__name__)
+
+
 def make_hierarchical_hook(
     hiera: Container[type[Module]], module_spec: dict[Module, ModuleSpec], index: int
 ) -> HookCallback:
@@ -134,6 +152,9 @@ def make_hierarchical_hook(
     ) -> None:
         spec = module_spec[module]
         if type(module) in hiera and spec["status"] == ExportStatus.INITED:
+            # validated before the spec is touched: on a bad value the hook
+            # aborts, and the retried forward must find the spec unrecorded
+            attributes = _module_attributes(module)
             spec["type_name"] = f"{type(module).__name__}:{index}"
             spec["signature"] = signature(module.forward)
             spec["args"] = args
@@ -142,6 +163,8 @@ def make_hierarchical_hook(
             spec["status"] = ExportStatus.FORWARDED
             spec["input_names"] = _get_input_names(spec)
             spec["output_names"] = _get_output_names(spec) or []
+            if attributes is not None:
+                spec["attributes"] = attributes
         elif spec["status"] == ExportStatus.FORWARDED:
             spec["loops"] += 1
             spec["loop_outputs"].append(detach_module_outputs(output, spec))
@@ -194,25 +217,29 @@ def trace_module_spec(
     # ```
     # We have to fill module spec with the same logic in tracing.
     export_ok = None
-    with TemporaryDirectory() as tmpdir, suppress(Exception):
-        torch_export_handle_lower_version(
-            model,
-            input_args,
-            tmpdir + "/_trace.onnx",
-            kwargs=kwargs,
-            opset_version=opset_version,
-            # currently dynamo exporting can be run more than once
-            dynamo=False,
-            external_data=False,
-        )
-        export_ok = Path(tmpdir + "/_trace.onnx").exists()
-    if not export_ok:
-        # fallback to call model directly, leave `_` to debug
-        _ = model(*input_args, **kwargs)
-    for spec in module_spec.values():
-        if "handle" in spec:
-            spec["handle"].remove()
-            spec.pop("handle")
+    try:
+        with TemporaryDirectory() as tmpdir, suppress(Exception):
+            torch_export_handle_lower_version(
+                model,
+                input_args,
+                tmpdir + "/_trace.onnx",
+                kwargs=kwargs,
+                opset_version=opset_version,
+                # currently dynamo exporting can be run more than once
+                dynamo=False,
+                external_data=False,
+            )
+            export_ok = Path(tmpdir + "/_trace.onnx").exists()
+        if not export_ok:
+            # fallback to call model directly, leave `_` to debug
+            _ = model(*input_args, **kwargs)
+    finally:
+        # a hook may fail the forward (an attribute it cannot take): the
+        # model must not keep the hooks of an export that did not finish
+        for spec in module_spec.values():
+            if "handle" in spec:
+                spec["handle"].remove()
+                spec.pop("handle")
     return module_spec
 
 
@@ -607,7 +634,11 @@ def export_hyper_onnx(  # noqa: C901
             size limit (2GB). When False, the weights are saved in the ONNX file with
             the model architecture.
         hiera (Optional[Collection[type[Module]]]): A container of types of module to be
-            composed as a onnx function.
+            composed as a onnx function. A module of it may define
+            ``onnx_attributes()`` returning a dict of the attributes of the
+            node calling its function: a number, a string or a list of
+            either, for a runtime to configure a native implementation of
+            the function with, on either exporter.
         compile_hier (Optional[Collection[type[Module]]]): Module types to
             additionally run through ``torch.compile`` and capture as a kernel
             bundle. ``compile_hier`` is a strict subset of ``hiera``: any type in

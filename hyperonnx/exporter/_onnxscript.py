@@ -28,8 +28,30 @@ import torch
 from onnx_ir import DataType
 from packaging.version import Version
 
-from ..typing import ModuleSpec
+from ..typing import (
+    AttributeValue,
+    ModuleSpec,
+    attribute_kind,
+    normalize_attributes,
+)
 from .utils import NAMESPACE, plain_tensor_container
+
+# the onnx_ir attribute type of a value of a call site, a scalar's and a list's
+_IR_TYPE = {
+    int: (ir.AttributeType.INT, ir.AttributeType.INTS),
+    float: (ir.AttributeType.FLOAT, ir.AttributeType.FLOATS),
+    str: (ir.AttributeType.STRING, ir.AttributeType.STRINGS),
+}
+
+
+def _ir_attributes(attributes: dict[str, AttributeValue]) -> list[ir.Attr]:
+    """The attributes of a call site, as the node of its function carries them."""
+    result = []
+    for name, value in attributes.items():
+        scalar, listed = _IR_TYPE[attribute_kind(value)]
+        kind = listed if isinstance(value, list) else scalar
+        result.append(ir.Attr(name, kind, value))
+    return result
 
 
 def torch_dtype_to_onnxscript_type(dtype: torch.dtype):
@@ -124,8 +146,13 @@ def _build_onnxscript_modern(spec: ModuleSpec) -> onnxscript.OnnxFunction:
         num_outputs = len(outputs)
         return_types = [torch_dtype_to_onnxscript_type(o.dtype) for o in outputs]
     input_values = list(result.inputs)
+    attributes = normalize_attributes(spec.get("attributes"), spec["type_name"])
     node = ir.Node(
-        NAMESPACE, op_name, inputs=input_values, num_outputs=max(num_outputs, 1)
+        NAMESPACE,
+        op_name,
+        inputs=input_values,
+        attributes=_ir_attributes(attributes),
+        num_outputs=max(num_outputs, 1),
     )
     result.append_node(node)
     if num_outputs > 0:

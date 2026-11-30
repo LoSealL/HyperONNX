@@ -27,7 +27,7 @@ from typing import Literal, cast
 import networkx as nx
 import onnx
 from onnx import ModelProto, NodeProto
-from onnx.helper import make_function, make_node, make_operatorsetid
+from onnx.helper import make_attribute, make_function, make_node, make_operatorsetid
 from onnx.numpy_helper import from_array
 from onnxifier import OnnxGraph
 from onnxifier.logger import debug, error, warning
@@ -36,7 +36,7 @@ from onnxifier.passes.globals.infer_shape import infer_shape
 from onnxifier.passes.pattern import SingleNodePattern
 from onnxifier.passes.rewriter import Rewriter
 
-from .typing import ModuleSpec
+from .typing import ModuleSpec, normalize_attributes
 from .utils import HYPER_DOMAIN
 
 
@@ -208,19 +208,29 @@ class ComposeOnnxAsFunctionRewriter(Rewriter):
             self._remove_unused_outputs(graph, unused, node, spec)
         self._expand_namespace(node.name, func)
         self += node
-        ext_functions = list(func.functions) + [
-            make_function(
-                node.domain,
-                node.op_type,
-                inputs=[j.name for j in func.graph.input],
-                outputs=[j.name for j in func.graph.output],
-                nodes=func.graph.node,
-                opset_imports=[
-                    make_operatorsetid(node.domain, 1),
-                    make_operatorsetid("", graph.opset_version),
-                ],
-            )
-        ]
+        function = make_function(
+            node.domain,
+            node.op_type,
+            inputs=[j.name for j in func.graph.input],
+            outputs=[j.name for j in func.graph.output],
+            nodes=func.graph.node,
+            opset_imports=[
+                make_operatorsetid(node.domain, 1),
+                make_operatorsetid("", graph.opset_version),
+            ],
+        )
+        attributes = normalize_attributes(spec.get("attributes"), spec["type_name"])
+        # the body does not read the attributes the call site declares
+        # (module.onnx_attributes): parameters of the function anyway,
+        # defaulted to them where the IR can say so. A name goes in one of
+        # the two lists, never both.
+        defaulted = graph.ir_version >= 9  # attribute_proto is an IR 9 field
+        for name, value in attributes.items():
+            if defaulted:
+                function.attribute_proto.append(make_attribute(name, value))
+            else:
+                function.attribute.append(name)
+        ext_functions = list(func.functions) + [function]
         for f in ext_functions:
             graph.onnx_add_function(f)
         for v in func.graph.initializer:

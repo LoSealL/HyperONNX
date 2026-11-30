@@ -34,7 +34,8 @@ from onnx.helper import (
 )
 from onnxifier import ONNXIFIER_OPSET, OnnxGraph, PassManager
 
-from hyperonnx import export_hyper_onnx
+from hyperonnx import export_hyper_onnx, hyper_export
+from hyperonnx.hyper_export import _get_output_names
 from hyperonnx.typing import normalize_attributes
 
 
@@ -371,6 +372,29 @@ def test_rejected_attribute_leaves_the_model_intact(dynamo):
     # the hooks of the export are gone, and the model forwards on its own
     assert not model.body._forward_hooks
     model(torch.randn(2, 3))
+
+
+@pytest.mark.parametrize("dynamo", [False, True])
+def test_hook_failure_is_never_suppressed(monkeypatch, dynamo):
+    """A hook failing after the spec is recorded still fails the export:
+    the tracing pass suppresses hook errors, and the retry forward would
+    skip a recorded spec, so the error must be kept and re-raised."""
+
+    def failing(spec):
+        _get_output_names(spec)
+        raise RuntimeError("a hook fails after recording")
+
+    monkeypatch.setattr(hyper_export, "_get_output_names", failing)
+    model = TopPlain()
+    with pytest.raises(RuntimeError, match="a hook fails after recording"):
+        export_hyper_onnx(
+            model.eval(),
+            (torch.randn(2, 3),),
+            BytesIO(),
+            dynamo=dynamo,
+            hiera=[ModulePlain],
+        )
+    assert not model.body._forward_hooks
 
 
 class MidWithAttributes(torch.nn.Module):

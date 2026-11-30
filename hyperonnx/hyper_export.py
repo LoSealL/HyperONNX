@@ -152,9 +152,6 @@ def make_hierarchical_hook(
     ) -> None:
         spec = module_spec[module]
         if type(module) in hiera and spec["status"] == ExportStatus.INITED:
-            # validated before the spec is touched: on a bad value the hook
-            # aborts, and the retried forward must find the spec unrecorded
-            attributes = _module_attributes(module)
             spec["type_name"] = f"{type(module).__name__}:{index}"
             spec["signature"] = signature(module.forward)
             spec["args"] = args
@@ -163,7 +160,7 @@ def make_hierarchical_hook(
             spec["status"] = ExportStatus.FORWARDED
             spec["input_names"] = _get_input_names(spec)
             spec["output_names"] = _get_output_names(spec) or []
-            if attributes is not None:
+            if (attributes := _module_attributes(module)) is not None:
                 spec["attributes"] = attributes
         elif spec["status"] == ExportStatus.FORWARDED:
             spec["loops"] += 1
@@ -195,10 +192,25 @@ def trace_module_spec(
             modules.
         dynamo: Use dynamo to export the model. Defaults to False.
     """
+    failures: list[Exception] = []  # what a hook could not record
+
+    def recording(hook: HookCallback) -> HookCallback:
+        """A hook whose error is kept: the tracing pass below suppresses
+        whatever it raises, and it must reach the caller all the same."""
+
+        def _hook(*args, **kwargs):
+            try:
+                return hook(*args, **kwargs)
+            except Exception as ex:
+                failures.append(ex)
+                raise
+
+        return _hook
+
     for i, (name, child) in enumerate(model.named_modules()):
         hook = make_hierarchical_hook(hiera, module_spec, i)
         if type(child) in hiera:
-            handle = child.register_forward_hook(hook, with_kwargs=True)
+            handle = child.register_forward_hook(recording(hook), with_kwargs=True)
             module_spec[child]["name"] = name or "main"  # avoid empty name
             module_spec[child]["handle"] = handle
     if kwargs is None:
@@ -230,6 +242,10 @@ def trace_module_spec(
                 external_data=False,
             )
             export_ok = Path(tmpdir + "/_trace.onnx").exists()
+        if failures:
+            # a hook's error is no tracer's: the pass above suppresses it,
+            # and it would come back on every forward of the model
+            raise failures[0]
         if not export_ok:
             # fallback to call model directly, leave `_` to debug
             _ = model(*input_args, **kwargs)

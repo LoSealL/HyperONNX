@@ -19,6 +19,7 @@ Tests for the cuBLAS-aware tuning decision (no GPU needed).
 import json
 
 import pytest
+import torch
 
 try:
     import cutlass.cute  # noqa: F401
@@ -29,6 +30,10 @@ except ImportError:
 
 _requires_cutlass = pytest.mark.skipif(
     not _HAS_CUTLASS, reason="CUTLASS CuTe DSL not available"
+)
+# annotate_cutlass_config detects the GPU arch before it tunes
+_requires_gpu = pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="CUDA is not available"
 )
 
 
@@ -114,6 +119,7 @@ def test_tune_mm_fp32_keeps_naive_config():
 
 
 @_requires_cutlass
+@_requires_gpu
 def test_annotate_keeps_config_when_cublas_wins(tmp_path, monkeypatch):
     """Losing steps keep a (naive) CUTLASS config; cuBLAS is the recorded winner."""
     from hyperonnx.compile import cutlass as cutlass_mod

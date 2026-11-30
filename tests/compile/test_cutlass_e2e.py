@@ -1,12 +1,16 @@
-"""End-to-end test for CUTLASS config annotation."""
+"""End-to-end test for CUTLASS config annotation.
+
+The annotation tunes on a device: it needs the CuTe DSL and a CUDA one.
+"""
 
 import json
 
-_HAS_CUTLASS = False
-try:
-    _HAS_CUTLASS = True
-except Exception:
-    pass
+import pytest
+import torch
+
+pytest.importorskip("cutlass.cute", reason="CuTe DSL is not available")
+if not torch.cuda.is_available():
+    pytest.skip("CUDA is not available", allow_module_level=True)
 
 
 def test_no_extern_kernels(tmp_path):

@@ -748,6 +748,7 @@ def export_hyper_onnx(  # noqa: C901
                 input_names=input_names,
                 output_names=output_names,
                 opset_version=opset_version,
+                dynamic_axes=dynamic_axes,
                 dynamo=dynamo,
                 external_data=external_data,
                 custom_translation_table=tb,

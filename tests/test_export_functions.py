@@ -176,3 +176,35 @@ def test_export_hyber_model_with_same_io(tmp_path):
     subgraphs = sorted(Path(tmp_path).rglob("*.onnx"))
     # 00.conv, 01.00, 01.01, 01.02, totally 4 parts
     assert len(subgraphs) == 1
+
+
+class ModulePlain(torch.nn.Module):
+    def forward(self, x):
+        return x * 2 + 1
+
+
+class TopPlain(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.body = ModulePlain()
+
+    def forward(self, x):
+        return self.body(x)
+
+
+def test_export_function_dynamic_axes():
+    model = TopPlain().eval()
+    with BytesIO() as f:
+        export_hyper_onnx(
+            model,
+            (torch.randn(2, 3),),
+            f,
+            input_names=["x"],
+            output_names=["y"],
+            dynamic_axes={"x": {0: "batch"}, "y": {0: "batch"}},
+            hiera=[ModulePlain],
+        )
+        onnx_model = onnx.load_from_string(f.getvalue())
+    onnx.checker.check_model(onnx_model, True)
+    for value in (onnx_model.graph.input[0], onnx_model.graph.output[0]):
+        assert value.type.tensor_type.shape.dim[0].dim_param == "batch"

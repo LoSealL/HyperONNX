@@ -133,7 +133,10 @@ How it works:
 2. The module is then replaced with a duck-type that acts like a custom operator node.
 3. The DuckForward class (from torchscript.py) handles the ONNX symbolic generation automatically.
 
-Reference: [tests/expoter/test_dynamo_replace_custom_op.py](../../../tests/expoter/test_dynamo_replace_custom_op.py) for hierarchical examples.
+`dynamic_axes` apply to the inputs and outputs of the combined model as in
+a flat export.
+
+Reference: [tests/test_export_functions.py](../../../tests/test_export_functions.py) for dynamic axes; [tests/expoter/test_dynamo_replace_custom_op.py](../../../tests/expoter/test_dynamo_replace_custom_op.py) for hierarchical examples.
 
 ### Pattern 3: Attention-specific registration
 

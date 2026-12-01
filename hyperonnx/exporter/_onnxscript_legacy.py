@@ -26,8 +26,9 @@ import onnxscript.ir._schemas as schemas
 import onnxscript.irbuilder as irbuilder  # type: ignore
 import onnxscript.sourceinfo  # type: ignore
 import torch
+from onnx.helper import make_attribute
 
-from ..typing import ModuleSpec
+from ..typing import ModuleSpec, normalize_attributes
 from .utils import NAMESPACE, plain_tensor_container
 
 DOMAIN = onnxscript.values.Opset(domain=NAMESPACE, version=1)  # type: ignore
@@ -66,7 +67,15 @@ def build_onnxscript(spec: ModuleSpec) -> onnxscript.OnnxFunction:
     # onnx infinite recursion (function referencing itself).
     op_name = spec["type_name"]
     result = irbuilder.IRFunction(func_name, NAMESPACE)
-    stmt = irbuilder.IRStmt([], onnxscript.values.Op(DOMAIN, op_name), [], [])  # type: ignore
+    # the attributes of the call site ride the op call twice: the statement
+    # carries them for an exporter that inlines the function, the keywords
+    # of its python function for one that evaluates it
+    attributes = normalize_attributes(spec.get("attributes"), spec["type_name"])
+    attrs = [
+        irbuilder.IRAttributeValue(make_attribute(name, value))  # type: ignore
+        for name, value in attributes.items()
+    ]
+    stmt = irbuilder.IRStmt([], onnxscript.values.Op(DOMAIN, op_name), [], attrs)  # type: ignore
     annotations: dict[str, Any] = OrderedDict()
     sig_parameters: list[Parameter] = []
     return_types: list[Any] = []
@@ -115,7 +124,7 @@ def build_onnxscript(spec: ModuleSpec) -> onnxscript.OnnxFunction:
     result.append_stmt(stmt)
 
     def _f(*args, **kwargs):  # this function does nothing
-        return getattr(DOMAIN, op_name)(*args, **kwargs)
+        return getattr(DOMAIN, op_name)(*args, **attributes, **kwargs)
 
     onnx_fn = onnxscript.OnnxFunction(DOMAIN, _f, result, "", {})
     if onnx_fn.op_schema is not None:

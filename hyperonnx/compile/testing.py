@@ -331,15 +331,19 @@ def replay(
         )
 
     def load_function(cubin: str, sym: str) -> Any:
-        if sym not in functions:
+        # Keyed by cubin too: a hand-authored pipeline may launch one
+        # @triton.jit function under several constexpr specializations, and
+        # each is a different module with the same symbol name.
+        key = (cubin, sym)
+        if key not in functions:
             cubin_bytes = (bundle_dir / cubin).read_bytes()
             ret, mod = drv.cuModuleLoadData(cubin_bytes)
             _check(ret, f"cuModuleLoadData for {sym}")
-            modules[sym] = mod
+            modules[key] = mod
             ret, func = drv.cuModuleGetFunction(mod, sym.encode())
             _check(ret, f"cuModuleGetFunction for {sym}")
-            functions[sym] = func
-        return functions[sym]
+            functions[key] = func
+        return functions[key]
 
     # Launch on torch's current stream: extern_kernel steps run aten ops on
     # it, so a separate stream would race them against the triton launches.

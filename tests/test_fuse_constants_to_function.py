@@ -16,6 +16,7 @@ limitations under the License.
 
 import numpy as np
 import onnx
+import pytest
 from onnx.helper import (
     make_function,
     make_graph,
@@ -31,7 +32,8 @@ from hyperonnx.function_rewriter import FuseConstantsToFunctionRewriter
 from hyperonnx.utils import HYPER_DOMAIN
 
 
-def test_fuse_constants_to_function():
+@pytest.mark.parametrize("exclude", [(), ("Foo",)], ids=["fused", "excluded"])
+def test_fuse_constants_to_function(exclude):
     r"""
     const const
       \   /
@@ -68,12 +70,17 @@ def test_fuse_constants_to_function():
         )
     )
     onnx.checker.check_model(model, True)
-    rewriter = FuseConstantsToFunctionRewriter()
+    rewriter = FuseConstantsToFunctionRewriter(exclude=exclude)
     graph = rewriter(OnnxGraph(model))
     onnx.checker.check_model(graph.model, True)
 
-    assert len(graph) == 1
-    assert len(graph.functions["Foo"].node) == 3
+    if exclude:
+        # the constants stay on the call site, the function keeps its inputs
+        assert len(graph) == 3
+        assert list(graph.functions["Foo"].input) == ["x", "w", "b"]
+    else:
+        assert len(graph) == 1
+        assert len(graph.functions["Foo"].node) == 3
 
 
 def test_fuse_constants_to_function_multi_users():

@@ -34,7 +34,6 @@ from onnxifier.utils import chdir, legalize_path_name
 from torch import Tensor
 from torch.nn import Module
 
-from .compile.authoring import KernelBundleAuthor
 from .compile.bundle import write_kernel_bundle
 from .compile.capture import (
     LaunchTraceSink,
@@ -43,6 +42,7 @@ from .compile.capture import (
     capture_launch_trace,
     capture_wrapper_lines,
 )
+from .compile.handwritten_kernel import HandwrittenKernelBuilder
 from .compile.inductor import config, triton_version
 from .exporter import replace_with_duck_module
 from .exporter.utils import detach_module_outputs, plain_tensor_container
@@ -366,17 +366,6 @@ def _export_hiera(
         _job(module, spec)
 
 
-def _bundled_type_names(
-    module_spec: Mapping[Module, ModuleSpec], compile_hier: Collection[type[Module]]
-) -> set[str]:
-    """``type_name`` of every recorded module that gets a kernel bundle."""
-    return {
-        spec["type_name"]
-        for module, spec in module_spec.items()
-        if type(module) in compile_hier
-    }
-
-
 def _module_meta(module: Module, type_name: str) -> dict:
     return {
         "type_name": type_name,
@@ -386,29 +375,29 @@ def _module_meta(module: Module, type_name: str) -> dict:
     }
 
 
-def _write_authored_bundle(
+def _write_handwritten_bundle(
     module: Module,
     spec: ModuleSpec,
-    author: Callable,
+    builder_fn: Callable,
     out_dir: Path,
     logger: Logger,
 ) -> None:
-    """Write a hand-authored kernel bundle for ``module``.
+    """Write a hand-written kernel bundle for ``module``.
 
-    Runs the authoring function on the module's recorded example inputs; every
-    Triton launch and GEMM it records through the :class:`KernelBundleAuthor`
-    becomes one pipeline step (see that class for the contract).
+    Runs ``builder_fn`` on the module's recorded example inputs; every Triton
+    launch and GEMM it records through the :class:`HandwrittenKernelBuilder` becomes
+    one pipeline step (see that class for the contract).
     """
     type_name = spec["type_name"]
-    logger.info(f"  Authoring kernel bundle for {type_name}")
+    logger.info(f"  Writing kernel bundle for {type_name}")
     with torch.inference_mode():
-        recorder = KernelBundleAuthor(module, spec["args"], spec.get("kwargs"))
-        author(recorder, module, *spec["args"], **(spec.get("kwargs") or {}))
-    if not recorder.num_steps:
+        builder = HandwrittenKernelBuilder(module, spec["args"], spec.get("kwargs"))
+        builder_fn(builder, module, *spec["args"], **(spec.get("kwargs") or {}))
+    if not builder.steps:
         logger.warning(f"no steps recorded for {type_name}; skipping its bundle.")
         return
-    bundle_dir = recorder.write(out_dir, type_name, _module_meta(module, type_name))
-    logger.info(f"  Authored {bundle_dir} ({recorder.num_steps} steps)")
+    bundle_dir = builder.write(out_dir, type_name, _module_meta(module, type_name))
+    logger.info(f"  Wrote {bundle_dir} ({len(builder.steps)} steps)")
 
 
 def _collect_and_attach_kernels(
@@ -420,7 +409,7 @@ def _collect_and_attach_kernels(
     logger: Logger,
     cutlass_tune: bool = False,
     cutlass_arch: str | None = None,
-    authors: Mapping[type[Module], Callable] | None = None,
+    handwritten_kernels: Mapping[type[Module], Callable] | None = None,
 ):
     """Run ``torch.compile`` per marked module and attach kernel bundles.
 
@@ -431,9 +420,9 @@ def _collect_and_attach_kernels(
     to a sibling ``<type_name>.kernels/`` bundle via
     :func:`write_kernel_bundle`.
 
-    A module type with a hand-written pipeline skips the capture: the module's
-    own ``author_kernel_bundle`` or its entry in ``authors`` records the
-    launches instead (see :class:`~.compile.authoring.KernelBundleAuthor`).
+    A module type with a hand-written pipeline skips the capture: its entry in
+    ``handwritten_kernels`` records the launches instead (see
+    :class:`~.compile.handwritten_kernel.HandwrittenKernelBuilder`).
 
     Inductor's cache dir is forced to a fresh ``TemporaryDirectory`` per
     module to guarantee a cache miss — otherwise previously-compiled
@@ -455,8 +444,8 @@ def _collect_and_attach_kernels(
             on each kernel bundle after writing.
         cutlass_arch: SM architecture string passed to the CUTLASS replacement
             (e.g. ``"sm90"``). ``None`` uses the CUTLASS default.
-        authors: hand-written pipeline per module type, keyed like
-            ``compile_hier``; a module's own ``author_kernel_bundle`` wins.
+        handwritten_kernels: hand-written kernel pipeline function per module
+            type, keyed like ``compile_hier``.
     """
     if not hasattr(torch, "compile"):
         raise RuntimeError(
@@ -473,11 +462,9 @@ def _collect_and_attach_kernels(
         spec = module_spec.get(module)
         if spec is None or spec.get("status") != ExportStatus.EXPORTED:
             continue
-        author = getattr(module, "author_kernel_bundle", None) or (authors or {}).get(
-            type(module)
-        )
-        if author is not None:
-            _write_authored_bundle(module, spec, author, out_dir, logger)
+        builder_fn = (handwritten_kernels or {}).get(type(module))
+        if builder_fn is not None:
+            _write_handwritten_bundle(module, spec, builder_fn, out_dir, logger)
             continue
         wrapper_text = None
         with (
@@ -675,7 +662,7 @@ def export_hyper_onnx(  # noqa: C901
     cutlass_tune: bool = False,
     cutlass_arch: str | None = None,
     module_spec: dict[Module, ModuleSpec] | None = None,
-    authors: Mapping[type[Module], Callable] | None = None,
+    handwritten_kernels: Mapping[type[Module], Callable] | None = None,
     do_optimization: bool = True,
     fold_nodes_to_functions: bool = True,
     fuse_constants_to_function: bool = True,
@@ -725,12 +712,11 @@ def export_hyper_onnx(  # noqa: C901
             leave ``launch.grid_expr`` null for every captured kernel. Use for
             fixed-shape deployments where the runtime will only ever launch
             on the captured shape. Defaults to False.
-        authors (Optional[Mapping[type[Module], Callable]]): Hand-written
+        handwritten_kernels (Optional[Mapping[type[Module], Callable]]): Hand-written
             kernel pipelines per module type, keyed like ``compile_hier``;
             a listed type skips the ``torch.compile`` capture and its bundle
-            is whatever its author records through a
-            :class:`~.compile.authoring.KernelBundleAuthor`. Defaults to the
-            top-level model's ``kernel_authors`` attribute when it has one.
+            is whatever its pipeline function records through a
+            :class:`~.compile.handwritten_kernel.HandwrittenKernelBuilder`.
         module_spec (Optional[Dict[Module, ModuleSpec]]): A dictionary to store the
             detail spec of modules.
         do_optimization: Whether to optimize the exported ONNX model.
@@ -812,7 +798,11 @@ def export_hyper_onnx(  # noqa: C901
         )
 
     if compile_hier and bundled_types is None:
-        bundled_types = _bundled_type_names(module_spec, compile_hier)
+        bundled_types = {
+            spec["type_name"]
+            for module, spec in module_spec.items()
+            if type(module) in compile_hier
+        }
 
     _export_hiera(
         opset_version=opset_version,
@@ -842,9 +832,7 @@ def export_hyper_onnx(  # noqa: C901
             logger=logger,
             cutlass_tune=cutlass_tune,
             cutlass_arch=cutlass_arch,
-            authors=authors
-            if authors is not None
-            else getattr(model, "kernel_authors", None),
+            handwritten_kernels=handwritten_kernels,
         )
 
     if model in module_spec:
@@ -897,7 +885,9 @@ def export_hyper_onnx(  # noqa: C901
     if fuse_constants_to_function:
         # A bundled module is replayed as one plugin fed the inputs its
         # manifest lists: a constant folded into its function drops one.
-        passes.append(FuseConstantsToFunctionRewriter(exclude=bundled_types or ()))
+        passes.append(
+            FuseConstantsToFunctionRewriter(exclude_functions=bundled_types or ())
+        )
     with chdir(external_directory):
         graph = PassManager(
             # onnxsim always fail to process large models, so we bypass it.

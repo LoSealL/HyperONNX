@@ -78,35 +78,26 @@ def _gelu_gemm(b, module, x, bias):
     b.set_outputs(out)
 
 
-def _author(b, module, x):
+def _build_pipeline(b, module, x):
     _gelu_gemm(b, module, x, b.const(module.linear.bias))
 
 
-class AuthoredModule(ScaledLinear):
-    """Same module, the author discovered through ``author_kernel_bundle``."""
-
-    author_kernel_bundle = staticmethod(_author)
-
-
-@pytest.mark.parametrize(
-    "module_cls", [ScaledLinear, AuthoredModule], ids=["mapping", "attribute"]
-)
-def test_export_authored_kernel_bundle(tmp_path, module_cls):
-    module = module_cls().cuda().eval()
+def test_export_handwritten_kernel_bundle(tmp_path):
+    module = ScaledLinear().cuda().eval()
     x = torch.randn(8, 64, device="cuda", dtype=torch.float16)
     export_hyper_onnx(
         module,
         (x,),
         tmp_path / "module_dut.onnx",
-        compile_hier=[module_cls],
+        compile_hier=[ScaledLinear],
         external_directory=tmp_path,
-        authors={ScaledLinear: _author},
+        handwritten_kernels={ScaledLinear: _build_pipeline},
     )
-    bundle = tmp_path / f"{module_cls.__name__}_0.kernels"
+    bundle = tmp_path / "ScaledLinear_0.kernels"
     manifest = json.loads((bundle / "manifest.json").read_text())
 
     assert manifest["schema_version"] == 2
-    assert manifest["module"]["type_name"] == f"{module_cls.__name__}:0"
+    assert manifest["module"]["type_name"] == "ScaledLinear:0"
     assert manifest["io"]["inputs"] == [
         {"name": "x", "dtype": "float16", "shape": [8, 64], "buffer_id": 0}
     ]
@@ -169,7 +160,7 @@ def test_constant_input_stays_on_bundled_node(tmp_path):
         tmp_path / "constant_dut.onnx",
         compile_hier=[BiasedLinear],
         external_directory=tmp_path,
-        authors={BiasedLinear: _gelu_gemm},
+        handwritten_kernels={BiasedLinear: _gelu_gemm},
     )
     manifest = json.loads(
         (tmp_path / "BiasedLinear_1.kernels" / "manifest.json").read_text()

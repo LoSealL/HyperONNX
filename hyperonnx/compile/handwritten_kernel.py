@@ -15,7 +15,6 @@ limitations under the License.
 """
 # pyright: reportMissingImports=none
 
-import copy
 import inspect
 import json
 from dataclasses import dataclass
@@ -102,14 +101,14 @@ def _tensors(obj: Any) -> list[Tensor]:
     return []
 
 
-class KernelBundleAuthor:
-    """Records a module's kernel pipeline by hand.
+class HandwrittenKernelBuilder:
+    """Builds a hand-written kernel bundle for a module.
 
     ``compile_hier`` normally captures a module's kernels by running it under
-    ``torch.compile`` and recording what inductor launched. A module whose
-    kernels are hand-written authors its pipeline instead: the authoring
-    function launches Triton kernels (:meth:`launch`) and cuBLAS GEMMs
-    (:meth:`mm` / :meth:`addmm`) through this recorder, and every launch lands
+    ``torch.compile`` and recording what inductor launched. A module with
+    hand-written kernels records its pipeline instead: the builder function
+    launches Triton kernels (:meth:`launch`) and cuBLAS GEMMs
+    (:meth:`mm` / :meth:`addmm`) through this builder, and every launch lands
     in the bundle's ``pipeline`` as one step with its cubin, grid and runtime
     arguments — the same manifest schema the capture path writes, so the replay
     plugin and :func:`.testing.replay` treat it like any other bundle.
@@ -123,7 +122,6 @@ class KernelBundleAuthor:
     """
 
     def __init__(self, module: Module, args: tuple, kwargs: dict | None = None) -> None:
-        self.module = module
         self.buffers: list[_Buffer] = []
         self.steps: list[dict] = []
         self.layouts: dict[str, dict] = {}
@@ -132,7 +130,7 @@ class KernelBundleAuthor:
         self._cubins: list[tuple[str, bytes]] = []
         self._io_inputs: list[dict] = []
         self._io_outputs: list[dict] = []
-        # Every registered tensor stays referenced for the recorder's life:
+        # Every registered tensor stays referenced for the builder's life:
         # a freed one has its storage recycled by the caching allocator, and
         # a later tensor landing on the same address would alias its buffer.
         self._keep: list[Tensor] = []
@@ -153,7 +151,6 @@ class KernelBundleAuthor:
         nothing writes at replay.
         """
         t = tensor.detach().contiguous()
-        self._keep.append(t)
         buf = self._register(t, "parameter", name)
         if buf.kind != "parameter":
             raise ValueError(
@@ -187,11 +184,9 @@ class KernelBundleAuthor:
         grid = tuple(
             int(g) for g in (grid if isinstance(grid, (tuple, list)) else (grid,))
         )
-        grid = tuple(grid) + (1,) * (3 - len(grid))
+        grid += (1,) * (3 - len(grid))
         options = {"num_stages": num_stages} if num_stages is not None else {}
         compiled = kernel[grid](*args, num_warps=num_warps, **options, **constexprs)
-        if compiled is None:
-            raise RuntimeError(f"warmup compile of {kernel} returned no kernel")
         meta = compiled.metadata
         n_scratch = 0
         for attr in ("global_scratch_size", "profile_scratch_size"):
@@ -277,10 +272,6 @@ class KernelBundleAuthor:
 
     # --- serialization -----------------------------------------------------
 
-    @property
-    def num_steps(self) -> int:
-        return len(self.steps)
-
     def write(self, directory: str | Path, type_name: str, module_meta: dict) -> Path:
         """Write the ``<type_name>.kernels`` bundle under ``directory``.
 
@@ -298,7 +289,7 @@ class KernelBundleAuthor:
         for cubin_file, cubin in self._cubins:
             (bundle_dir / cubin_file).write_bytes(cubin)
         output_ids = {entry["buffer_id"] for entry in self._io_outputs}
-        steps = copy.deepcopy(self.steps)
+        steps = self.steps
         for step in steps:
             if step["type"] != "triton_kernel":
                 continue
@@ -442,9 +433,8 @@ def _input_tensors(
     named: list[tuple[str, Tensor]] = []
     for arg, param in zip(args, params):
         named.extend((param.name, t) for t in _tensors(arg))
-    covered = {p.name for p in params[: len(args)]}
     for param in params[len(args) :]:
-        if param.name in covered or param.name not in kwargs:
+        if param.name not in kwargs:
             continue
         named.extend((param.name, t) for t in _tensors(kwargs[param.name]))
     return named

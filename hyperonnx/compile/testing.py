@@ -331,7 +331,7 @@ def replay(
         )
 
     def load_function(cubin: str, sym: str) -> Any:
-        # Keyed by cubin too: a hand-authored pipeline may launch one
+        # Keyed by cubin too: a hand-written pipeline may launch one
         # @triton.jit function under several constexpr specializations, and
         # each is a different module with the same symbol name.
         key = (cubin, sym)

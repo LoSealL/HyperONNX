@@ -32,8 +32,8 @@ from hyperonnx.function_rewriter import FuseConstantsToFunctionRewriter
 from hyperonnx.utils import HYPER_DOMAIN
 
 
-@pytest.mark.parametrize("exclude", [(), ("Foo",)], ids=["fused", "excluded"])
-def test_fuse_constants_to_function(exclude):
+@pytest.mark.parametrize("exclude_functions", [(), ("Foo",)], ids=["fused", "excluded"])
+def test_fuse_constants_to_function(exclude_functions):
     r"""
     const const
       \   /
@@ -70,11 +70,11 @@ def test_fuse_constants_to_function(exclude):
         )
     )
     onnx.checker.check_model(model, True)
-    rewriter = FuseConstantsToFunctionRewriter(exclude=exclude)
+    rewriter = FuseConstantsToFunctionRewriter(exclude_functions=exclude_functions)
     graph = rewriter(OnnxGraph(model))
     onnx.checker.check_model(graph.model, True)
 
-    if exclude:
+    if exclude_functions:
         # the constants stay on the call site, the function keeps its inputs
         assert len(graph) == 3
         assert list(graph.functions["Foo"].input) == ["x", "w", "b"]

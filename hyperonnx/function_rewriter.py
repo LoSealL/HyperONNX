@@ -17,7 +17,7 @@ limitations under the License.
 # pylint: disable=arguments-differ
 
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from contextlib import suppress
 from copy import deepcopy
 from hashlib import md5
@@ -468,6 +468,10 @@ class FuseConstantsToFunctionRewriter(Rewriter):
     If the function has more than two users, this pass will split that function
     into copies for each user.
 
+    Functions listed in ``exclude_functions`` keep their constant inputs on the
+    call site: one replayed from a kernel bundle is replaced as a whole, so a
+    constant folded into its body would silently drop a plugin input.
+
     Before:
 
         const1  const2
@@ -479,15 +483,16 @@ class FuseConstantsToFunctionRewriter(Rewriter):
         func(const1, const2, node0)
     """
 
-    def __init__(self):
+    def __init__(self, exclude_functions: Collection[str] = ()):
         super().__init__(SingleNodePattern().with_domain(HYPER_DOMAIN))
+        self.exclude_functions = set(exclude_functions)
         self.users: dict[str, int] = defaultdict(int)
         self.register_pre_hook(self._collect_users)
 
     def rewrite(self, graph: OnnxGraph, nodes: list[NodeProto]):
         node = nodes[0]
         func = graph.functions.get(node.op_type)
-        if func is None:
+        if func is None or node.op_type in self.exclude_functions:
             return
         if self.users[node.op_type] > 1:
             # more than 1 users, make a copy of the function

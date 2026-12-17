@@ -42,6 +42,7 @@ from .compile.capture import (
     capture_launch_trace,
     capture_wrapper_lines,
 )
+from .compile.handwritten_kernel import HandwrittenKernelBuilder
 from .compile.inductor import config, triton_version
 from .exporter import replace_with_duck_module
 from .exporter.utils import detach_module_outputs, plain_tensor_container
@@ -270,6 +271,7 @@ def _export_hiera(
     module_spec: dict[Module, ModuleSpec],
     hiera: Collection[type[Module]],
     logger: Logger,
+    bundled_types: Collection[str] = (),
 ):
     def _get_sub_spec(module: Module, spec: dict[Module, ModuleSpec]):
         child_spec: dict[Module, ModuleSpec] = default_module_spec()
@@ -304,6 +306,7 @@ def _export_hiera(
                 fold_nodes_to_functions=fold_nodes_to_functions,
                 fuse_constants_to_function=fuse_constants_to_function,
                 external_directory=external_directory,
+                bundled_types=bundled_types,
             )
             # update since child_spec may be updated
             module_spec.update(child_spec)
@@ -363,6 +366,40 @@ def _export_hiera(
         _job(module, spec)
 
 
+def _module_meta(module: Module, type_name: str) -> dict:
+    return {
+        "type_name": type_name,
+        "python_class": f"{type(module).__module__}.{type(module).__qualname__}",
+        "torch_version": torch.__version__,
+        "triton_version": triton_version(),
+    }
+
+
+def _write_handwritten_bundle(
+    module: Module,
+    spec: ModuleSpec,
+    builder_fn: Callable,
+    out_dir: Path,
+    logger: Logger,
+) -> None:
+    """Write a hand-written kernel bundle for ``module``.
+
+    Runs ``builder_fn`` on the module's recorded example inputs; every Triton
+    launch and GEMM it records through the :class:`HandwrittenKernelBuilder` becomes
+    one pipeline step (see that class for the contract).
+    """
+    type_name = spec["type_name"]
+    logger.info(f"  Writing kernel bundle for {type_name}")
+    with torch.inference_mode():
+        builder = HandwrittenKernelBuilder(module, spec["args"], spec.get("kwargs"))
+        builder_fn(builder, module, *spec["args"], **(spec.get("kwargs") or {}))
+    if not builder.steps:
+        logger.warning(f"no steps recorded for {type_name}; skipping its bundle.")
+        return
+    bundle_dir = builder.write(out_dir, type_name, _module_meta(module, type_name))
+    logger.info(f"  Wrote {bundle_dir} ({len(builder.steps)} steps)")
+
+
 def _collect_and_attach_kernels(
     model: Module,
     compile_hier: Collection[type[Module]],
@@ -372,6 +409,7 @@ def _collect_and_attach_kernels(
     logger: Logger,
     cutlass_tune: bool = False,
     cutlass_arch: str | None = None,
+    handwritten_kernels: Mapping[type[Module], Callable] | None = None,
 ):
     """Run ``torch.compile`` per marked module and attach kernel bundles.
 
@@ -381,6 +419,10 @@ def _collect_and_attach_kernels(
     :func:`capture_compiled_kernels` context. Captured kernels are written
     to a sibling ``<type_name>.kernels/`` bundle via
     :func:`write_kernel_bundle`.
+
+    A module type with a hand-written pipeline skips the capture: its entry in
+    ``handwritten_kernels`` records the launches instead (see
+    :class:`~.compile.handwritten_kernel.HandwrittenKernelBuilder`).
 
     Inductor's cache dir is forced to a fresh ``TemporaryDirectory`` per
     module to guarantee a cache miss — otherwise previously-compiled
@@ -402,6 +444,8 @@ def _collect_and_attach_kernels(
             on each kernel bundle after writing.
         cutlass_arch: SM architecture string passed to the CUTLASS replacement
             (e.g. ``"sm90"``). ``None`` uses the CUTLASS default.
+        handwritten_kernels: hand-written kernel pipeline function per module
+            type, keyed like ``compile_hier``.
     """
     if not hasattr(torch, "compile"):
         raise RuntimeError(
@@ -417,6 +461,10 @@ def _collect_and_attach_kernels(
             continue
         spec = module_spec.get(module)
         if spec is None or spec.get("status") != ExportStatus.EXPORTED:
+            continue
+        builder_fn = (handwritten_kernels or {}).get(type(module))
+        if builder_fn is not None:
+            _write_handwritten_bundle(module, spec, builder_fn, out_dir, logger)
             continue
         wrapper_text = None
         with (
@@ -467,12 +515,7 @@ def _collect_and_attach_kernels(
                 f"(cuDNN/cuBLAS, no cubin) — they appear as extern_kernel "
                 f"steps in the pipeline; affected ops stay in ONNX"
             )
-        module_meta = {
-            "type_name": type_name,
-            "python_class": f"{type(module).__module__}.{type(module).__qualname__}",
-            "torch_version": torch.__version__,
-            "triton_version": triton_version(),
-        }
+        module_meta = _module_meta(module, type_name)
         module_io = {
             "inputs": _spec_io(
                 spec["args"], spec.get("kwargs", {}), spec["signature"], trace
@@ -619,6 +662,7 @@ def export_hyper_onnx(  # noqa: C901
     cutlass_tune: bool = False,
     cutlass_arch: str | None = None,
     module_spec: dict[Module, ModuleSpec] | None = None,
+    handwritten_kernels: Mapping[type[Module], Callable] | None = None,
     do_optimization: bool = True,
     fold_nodes_to_functions: bool = True,
     fuse_constants_to_function: bool = True,
@@ -626,6 +670,7 @@ def export_hyper_onnx(  # noqa: C901
     dynamic_axes: Mapping[str, Mapping[int, str]]
     | Mapping[str, Sequence[int]]
     | None = None,
+    bundled_types: Collection[str] | None = None,
     **_: Any,  # ignored options
 ) -> Any | None:
     r"""Export a Pytorch module to ONNX format with hierarchical structure,
@@ -667,6 +712,11 @@ def export_hyper_onnx(  # noqa: C901
             leave ``launch.grid_expr`` null for every captured kernel. Use for
             fixed-shape deployments where the runtime will only ever launch
             on the captured shape. Defaults to False.
+        handwritten_kernels (Optional[Mapping[type[Module], Callable]]): Hand-written
+            kernel pipelines per module type, keyed like ``compile_hier``;
+            a listed type skips the ``torch.compile`` capture and its bundle
+            is whatever its pipeline function records through a
+            :class:`~.compile.handwritten_kernel.HandwrittenKernelBuilder`.
         module_spec (Optional[Dict[Module, ModuleSpec]]): A dictionary to store the
             detail spec of modules.
         do_optimization: Whether to optimize the exported ONNX model.
@@ -674,6 +724,10 @@ def export_hyper_onnx(  # noqa: C901
             Defaults to True.
         fuse_constants_to_function: Whether to fuse constants into function.
             Defaults to True.
+        bundled_types (Optional[Collection[str]]): Type names of the modules
+            that end up with a kernel bundle; their functions keep constant
+            inputs on the call site. Internal: derived from ``compile_hier``,
+            and handed down by a hierarchical export to its nested graphs.
         external_directory (Optional[str | PathLike]): The directory to save the onnx
             model exported to be composed. If not specified, the model will be saved
             in the memory. Set to True if functions to be composed are too large.
@@ -743,6 +797,13 @@ def export_hyper_onnx(  # noqa: C901
             dynamo=dynamo,
         )
 
+    if compile_hier and bundled_types is None:
+        bundled_types = {
+            spec["type_name"]
+            for module, spec in module_spec.items()
+            if type(module) in compile_hier
+        }
+
     _export_hiera(
         opset_version=opset_version,
         dynamo=dynamo,
@@ -754,6 +815,7 @@ def export_hyper_onnx(  # noqa: C901
         module_spec=module_spec,
         hiera=hiera,
         logger=logger,
+        bundled_types=bundled_types or (),
     )
 
     if compile_hier:
@@ -770,6 +832,7 @@ def export_hyper_onnx(  # noqa: C901
             logger=logger,
             cutlass_tune=cutlass_tune,
             cutlass_arch=cutlass_arch,
+            handwritten_kernels=handwritten_kernels,
         )
 
     if model in module_spec:
@@ -820,7 +883,11 @@ def export_hyper_onnx(  # noqa: C901
     if fold_nodes_to_functions:
         passes.append(ComposeNodesToFunctionsRewriter(model_typename))
     if fuse_constants_to_function:
-        passes.append(FuseConstantsToFunctionRewriter())
+        # A bundled module is replayed as one plugin fed the inputs its
+        # manifest lists: a constant folded into its function drops one.
+        passes.append(
+            FuseConstantsToFunctionRewriter(exclude_functions=bundled_types or ())
+        )
     with chdir(external_directory):
         graph = PassManager(
             # onnxsim always fail to process large models, so we bypass it.

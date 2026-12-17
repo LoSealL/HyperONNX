@@ -15,18 +15,24 @@ limitations under the License.
 """
 
 import json
+from typing import TYPE_CHECKING
 
 import onnx
 import pytest
 import torch
-import triton
-import triton.language as tl
 
 from hyperonnx import export_hyper_onnx
 from hyperonnx.compile.testing import replay
 
+if TYPE_CHECKING:
+    import triton
+    import triton.language as tl
+
 if not torch.cuda.is_available():
     pytest.skip("CUDA is not available", allow_module_level=True)
+if not TYPE_CHECKING:
+    triton = pytest.importorskip("triton", reason="Triton is not available")
+    tl = pytest.importorskip("triton.language", reason="Triton is not available")
 
 
 @triton.jit

@@ -195,8 +195,8 @@ def replay(
         else:
             _register(bid, shape, stride, torch_dt)
 
-    functions: dict[str, Any] = {}
-    modules: dict[str, Any] = {}
+    functions: dict[tuple[str, str], Any] = {}
+    modules: dict[tuple[str, str], Any] = {}
     name_tensors: dict[str, Any] = {}
 
     def _resolve_base(

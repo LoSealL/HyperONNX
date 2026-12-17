@@ -410,15 +410,16 @@ class KernelBundleAuthor:
         self, op: str, tensors: list[Tensor], out: Tensor, kwargs: list[str]
     ) -> None:
         out_arg = self._tensor_arg(out)
+        buf = self._register(out, "intermediate")
         self.steps.append({
             "type": "extern_kernel",
             "kernel": f"extern_kernels.{op}",
             "args": [self._tensor_arg(t) for t in tensors],
             "output": {**out_arg, "direction": "out"},
             "kwargs": kwargs,
-            "shape": out_arg["shape"],
-            "stride": out_arg["stride"],
-            "dtype": self.buffers[out_arg["buffer_id"]].dtype,
+            "shape": list(out.shape),
+            "stride": list(out.stride()),
+            "dtype": buf.dtype,
         })
 
 

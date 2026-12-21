@@ -333,6 +333,10 @@ def _export_hiera(
         if isinstance(model_path, Path):
             base_dir = model_path.parent.as_posix()
         graph = OnnxGraph(onnx_model, base_dir=base_dir)
+        # ONNX >= 1.24 requires an explicit base_dir when reading external
+        # tensors; ONNXifier passes call to_array() without one. Restore the
+        # tensors before the passes and let save() externalize them again.
+        graph.restore_tensors_from_external()
         passes = ("initializer_to_constant",)
         if do_optimization:
             passes = OPTIMIZER_PASSES + passes
@@ -876,6 +880,9 @@ def export_hyper_onnx(  # noqa: C901
             node.domain = HYPER_DOMAIN  # add domain tag to run rewriter
     base_dir = str(external_directory) if external_directory else None
     graph = OnnxGraph(onnx_model, base_dir=base_dir)
+    # Same as _export_hiera: external tensors are restored before passing
+    # the graph to ONNXifier and written back as external data at save().
+    graph.restore_tensors_from_external()
     passes: list[Any]
     passes = [ComposeOnnxAsFunctionRewriter(HYPER_DOMAIN, tuple(module_spec.values()))]
     if do_optimization:

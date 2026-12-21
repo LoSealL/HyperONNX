@@ -28,7 +28,7 @@ classifiers = [
     "Topic :: Software Development",
 ]
 dynamic = ["version", "description"]
-dependencies = ["onnxifier>=2.0.3", "onnxscript", "onnx>=1.18.0"]
+dependencies = ["onnxifier>=2.2.5", "onnxscript", "onnx>=1.18.0"]
 
 [project.urls]
 Home = "https://github.com/LoSealL/hyperonnx"

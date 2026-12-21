@@ -17,6 +17,8 @@ Tests for the cuBLAS-aware tuning decision (no GPU needed).
 """
 
 import json
+import sys
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -175,6 +177,47 @@ def test_annotate_keeps_config_when_cublas_wins(tmp_path, monkeypatch):
     cutlass_mod.annotate_cutlass_config(bundle_dir)
     again = json.loads((bundle_dir / "manifest.json").read_text())
     assert again == updated
+
+
+def test_annotate_hides_caller_argv_from_cutlass_dsl(tmp_path, monkeypatch):
+    """CuTe DSL's diagnostic() parses sys.argv with its own argparse; the
+    caller's flags (-d, -hier) must not leak into it while tuning."""
+    from hyperonnx.compile import cutlass as cutlass_mod
+
+    seen: list[list[str]] = []
+
+    def fake_tuner(args, buffers, arch, kwargs=None):
+        seen.append(list(sys.argv))
+        config = SimpleNamespace(naive=False, to_dict=lambda: {"naive": False})
+        return config, {"winner": "cublas"}
+
+    monkeypatch.setattr(cutlass_mod, "_is_cutlass_supported", lambda: True)
+    monkeypatch.setattr(cutlass_mod, "get_tuner", lambda name: fake_tuner)
+    argv = ["zoo-export", "matchstereo", "--export-with-hier", "-d=.", "-hier"]
+    monkeypatch.setattr(sys, "argv", argv)
+
+    bundle_dir = tmp_path / "test.kernels"
+    bundle_dir.mkdir()
+    manifest = {
+        "pipeline": [
+            {
+                "buffers": {},
+                "steps": [
+                    {
+                        "type": "extern_kernel",
+                        "kernel": "extern_kernels.mm",
+                        "args": [],
+                    }
+                ],
+            }
+        ]
+    }
+    (bundle_dir / "manifest.json").write_text(json.dumps(manifest))
+
+    cutlass_mod.annotate_cutlass_config(bundle_dir, manifest=manifest, arch="sm_120")
+
+    assert seen == [["zoo-export"]]
+    assert sys.argv == argv
 
 
 def _conv_args():

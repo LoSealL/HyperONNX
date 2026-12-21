@@ -110,7 +110,17 @@ def annotate_cutlass_config(
 
             try:
                 args = step.get("args", [])
-                config, bench = tuner(args, buffers, arch, kwargs=step.get("kwargs"))
+                # CuTe DSL's diagnostic() parses sys.argv with its own argparse
+                # (-diagnostic); hide the caller's flags so e.g. zoo-export's
+                # -d / -hier are not read as abbreviations of -diagnostic / -h.
+                argv = sys.argv
+                sys.argv = sys.argv[:1]
+                try:
+                    config, bench = tuner(
+                        args, buffers, arch, kwargs=step.get("kwargs")
+                    )
+                finally:
+                    sys.argv = argv
                 # ``cutlass_config`` always carries the best CUTLASS config
                 # (a naive fallback when none is eligible). ``cutlass_bench``
                 # records cuBLAS vs CUTLASS timings and ``winner``; the runner
